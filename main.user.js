@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.78
+// @version      1.79
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -527,7 +527,8 @@
       ].join(';');
 
       const box = document.createElement('div');
-      box.style.cssText = [
+      box.classList.add('bsh-surface');
+    box.style.cssText = [
         'background:#fff', 'padding:20px', 'border-radius:8px',
         'width:300px', 'font-family:sans-serif', 'font-size:14px',
       ].join(';');
@@ -1756,6 +1757,7 @@ RANK: [grade]`;
     ].join(';');
 
     const box = document.createElement('div');
+    box.classList.add('bsh-surface');
     box.style.cssText = [
       'background:#fff',
       'padding:20px',
@@ -1832,6 +1834,7 @@ if (newApiKey) {
 
   function buildPanel() {
     const panel = document.createElement('div');
+    panel.classList.add('bsh-surface');
     panel.style.cssText = [
       'position:fixed',
       'top:100px',
@@ -1962,11 +1965,19 @@ if (newApiKey) {
    * ==================================================================== */
 
   function init() {
+    const theme = document.createElement('style');
+    theme.textContent = `
+      .bsh-surface { color-scheme: light; color: #182230 !important; }
+      .bsh-surface :is(button,label,div,span) { color: inherit; }
+      .bsh-surface :is(input,select,textarea) { color: #182230 !important; background: white !important; }
+      .bsh-surface input::placeholder { color: #586576; opacity: 1; }
+    `;
+    document.head.appendChild(theme);
     const toggleBtn = createToggleButton();
     document.body.appendChild(toggleBtn);
     toggleEl = toggleBtn;
     renderFailures();
-    console.log('[BaySpark Helper] 起動しました (v1.29)');
+    console.log('[BaySpark Helper] 起動しました (v1.79)');
     // 編集ページで自動実行キューが残っていれば処理を続行する
     checkAutorunQueue();
   }
