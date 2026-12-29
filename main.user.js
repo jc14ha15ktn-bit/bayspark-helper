@@ -8,8 +8,8 @@
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      api.anthropic.com
-// @updateURL    https://raw.githubusercontent.com/gyshop/bayspark-helper/main/main.user.js
-// @downloadURL  https://raw.githubusercontent.com/gyshop/bayspark-helper/main/main.user.js
+// @updateURL    https://raw.githubusercontent.com/jc14ha15ktn-bit/bayspark-helper/main/main.user.js
+// @downloadURL  https://raw.githubusercontent.com/jc14ha15ktn-bit/bayspark-helper/main/main.user.js
 // ==/UserScript==
 
 (function () {
