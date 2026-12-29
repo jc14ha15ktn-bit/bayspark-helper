@@ -1,12 +1,15 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.77
+// @version      1.78
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
 // @connect      api.anthropic.com
 // @updateURL    https://raw.githubusercontent.com/jc14ha15ktn-bit/bayspark-helper/main/main.user.js
 // @downloadURL  https://raw.githubusercontent.com/jc14ha15ktn-bit/bayspark-helper/main/main.user.js
@@ -30,21 +33,38 @@
     skuPrefix: 'AI',
   };
 
-  function loadSettings() {
+    function loadSettings() {
+    let settings = { ...DEFAULT_SETTINGS };
+
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      if (!raw) return { ...DEFAULT_SETTINGS };
-      const parsed = JSON.parse(raw);
-      return { ...DEFAULT_SETTINGS, ...parsed };
-    } catch (e) {
-      return { ...DEFAULT_SETTINGS };
-    }
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        delete parsed.claudeApiKey;
+        settings = { ...settings, ...parsed };
+      }
+    } catch (e) {}
+
+    settings.claudeApiKey =
+      GM_getValue('bsh_claude_api_key', '');
+
+    return settings;
   }
 
   function saveSettings(settings) {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  }
+    const { claudeApiKey, ...otherSettings } = settings;
 
+    if (claudeApiKey) {
+      GM_setValue('bsh_claude_api_key', claudeApiKey);
+    } else {
+      GM_deleteValue('bsh_claude_api_key');
+    }
+
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(otherSettings)
+    );
+  }
   let settings = loadSettings();
 
   /* ======================================================================
@@ -1788,7 +1808,9 @@ RANK: [grade]`;
     box.querySelector('#bsh-set-specifics-wait').value = settings.specificsWaitMs;
     box.querySelector('#bsh-set-sku-prefix').value = settings.skuPrefix || DEFAULT_SETTINGS.skuPrefix;
     box.querySelector('#bsh-set-rank-system-name').value = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
-    box.querySelector('#bsh-set-api-key').value = settings.claudeApiKey || '';
+    box.querySelector('#bsh-set-api-key').value = '';
+box.querySelector('#bsh-set-api-key').placeholder =
+  settings.claudeApiKey ? '登録済み（変更時のみ入力）' : 'sk-ant-...';
 
     box.querySelector('#bsh-set-cancel').addEventListener('click', () => overlay.remove());
 
@@ -1798,7 +1820,10 @@ RANK: [grade]`;
       settings.specificsWaitMs = parseInt(box.querySelector('#bsh-set-specifics-wait').value, 10) || DEFAULT_SETTINGS.specificsWaitMs;
       settings.skuPrefix = box.querySelector('#bsh-set-sku-prefix').value.trim() || DEFAULT_SETTINGS.skuPrefix;
       settings.rankSystemName = box.querySelector('#bsh-set-rank-system-name').value.trim() || DEFAULT_SETTINGS.rankSystemName;
-      settings.claudeApiKey = box.querySelector('#bsh-set-api-key').value.trim();
+      const newApiKey = box.querySelector('#bsh-set-api-key').value.trim();
+if (newApiKey) {
+  settings.claudeApiKey = newApiKey;
+}
       saveSettings(settings);
       log('設定を保存しました');
       overlay.remove();
