@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.79
+// @version      1.80
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -237,13 +237,13 @@
   }
 
   // テキストの完全一致を優先し、見つからない場合のみ includes で検索する
+  const menuKey = s=>s.normalize('NFKC').replace(/\s+/g,'').replace(/^ストアカテゴリ(?:ー)?(?:の)?(?:を)?一括変更$/,'ストアカテゴリー一括変更');
   function findMenuCandidate(text) {
-    const candidates = Array.from(document.querySelectorAll('button, a, [role="menuitem"], li'));
-    let target = candidates.find((el) => el.textContent.trim() === text);
-    if (!target) {
-      target = candidates.find((el) => el.textContent.includes(text));
-    }
-    return target;
+    const candidates = Array.from(document.querySelectorAll('button,a,[role="menuitem"],li')).filter(el =>
+      el.getClientRects().length && !el.closest('.bsh-surface,[disabled],[aria-disabled="true"]'));
+    const exact = candidates.find(el => menuKey(el.textContent) === menuKey(text));
+    if (exact || text === 'ストアカテゴリー一括変更') return exact;
+    return candidates.find(el => el.textContent.includes(text));
   }
 
   // 「販売価格提案」「販売価格に応じてShippingを割り当て」「ストアカテゴリー一括変更」は
@@ -259,19 +259,25 @@
     }
 
     const dropdownTrigger = Array.from(document.querySelectorAll('button')).find(
-      (b) => b.textContent.trim() === '商品情報編集'
+      b => b.getClientRects().length && menuKey(b.textContent) === '商品情報編集'
     );
 
     if (dropdownTrigger) {
       fireFullClick(dropdownTrigger);
       target = await waitFor(() => {
         const candidate = findMenuCandidate(text);
-        return candidate && candidate.offsetParent !== null ? candidate : null;
-      }, 3000, 150);
+        return candidate;
+      }, 6000, 150);
     }
 
     if (!target) {
       log(`メニュー項目が見つかりません: ${text}`);
+      if (text === 'ストアカテゴリー一括変更') {
+        const labels = Array.from(document.querySelectorAll('button,a,[role="menuitem"]'))
+          .filter(el => el.getClientRects().length && !el.closest('.bsh-surface'))
+          .map(el => el.textContent.trim()).filter(s => /カテゴリ|ストア/.test(s) && s.length < 50);
+        throw new Error('ストアカテゴリー変更を中止。表示候補: ' + (labels.join(' / ') || 'なし'));
+      }
       return false;
     }
 
@@ -288,7 +294,7 @@
 
     if (typeof onOpened === 'function') {
       await sleep(500);
-      await onOpened();
+      if (await onOpened() === false) throw new Error(menuText + ' の選択に失敗。確定せず中止');
     }
 
     await sleep(waitMs);
@@ -323,6 +329,7 @@
       const confirmButton = findConfirmButton();
 
       if (!confirmButton) {
+        if (onOpened) throw new Error(menuText + ' の確認ボタンが見つかりません');
         log(`${menuText} に確認ボタンが見つかりませんでした（待機のみ実施）`);
         break;
       }
@@ -334,6 +341,7 @@
       if (closed) {
         break;
       }
+      if (onOpened) throw new Error(menuText + ' の反映を確認できません。画面を確認してください');
       log(`${menuText} のモーダルが閉じませんでした。再試行します`);
     }
 
@@ -495,8 +503,8 @@
       (el) => el.textContent.trim() === categoryName
     );
 
-    if (options.length === 0) {
-      log(`カテゴリ候補「${categoryName}」が見つかりませんでした`);
+    if (options.length !== 1) {
+      log('カテゴリ候補を一意に特定できません: ' + categoryName);
       return false;
     }
 
@@ -577,7 +585,7 @@
     await reselectAllRowsOnPage();
     await sleep(500);
     await menuConfirm('ストアカテゴリー一括変更', settings.categoryWaitMs, async () => {
-      await setStoreCategory(categoryName);
+      return await setStoreCategory(categoryName);
     });
   }
 
@@ -886,7 +894,6 @@ RANK: [grade]`;
       })
       .filter(Boolean);
 
-    log(`findAllRankEntries: 項目名input ${itemNameInputs.length}件, 値=[${itemNameInputs.map((i) => `"${i.value}"`).join(', ')}]`);
 
     return itemNameInputs.map((input) => getEntryFieldsFromItemNameInput(input));
   }
@@ -959,13 +966,18 @@ RANK: [grade]`;
   }
 
   // 「使用するランク」をFilamentカスタムセレクトとnative selectの両方に対応して設定する
+  const rankKey = s=>s.normalize('NFKC').trim().replace(/\s*([()])\s*/g,'$1');
+  const gradeKey = s=>s.normalize('NFKC').split('(')[0].trim().toUpperCase();
   async function setRankSystemSelect(targetName) {
     // Strategy 1: native <select> 要素
     const nativeSel = findFieldByLabel('使用するランク', 'SELECT');
     if (nativeSel) {
       log(`使用するランク: native selectが見つかりました（選択肢: ${Array.from(nativeSel.options).map((o) => o.text).join(', ')}）`);
-      const opt = Array.from(nativeSel.options).find((o) => o.text.trim() === targetName);
-      if (opt) { setSelectValue(nativeSel, opt.value); return; }
+      const matches = Array.from(nativeSel.options).filter(o => o.value && !o.disabled && rankKey(o.text) === rankKey(targetName));
+      if (matches.length !== 1) throw new Error('使用するランクを特定できません: ' + targetName);
+      const opt = matches[0];
+      if (nativeSel.value !== opt.value) setSelectValue(nativeSel, opt.value);
+      return opt.text.trim();
     }
 
     // Strategy 2: Filamentカスタムセレクト（クリックして開き、候補を選ぶ）
@@ -984,12 +996,13 @@ RANK: [grade]`;
 
     // 展開された候補から選択
     const option = Array.from(document.querySelectorAll('[role="option"], li, .fi-select-option')).find(
-      (el) => el.offsetParent !== null && el.textContent.trim() === targetName
+      el => el.offsetParent !== null && rankKey(el.textContent) === rankKey(targetName)
     );
     if (option) {
       fireFullClick(option);
       log(`使用するランクを「${targetName}」に設定しました`);
       await sleep(300);
+      return option.textContent.trim();
     } else {
       log(`「${targetName}」の候補が見つかりませんでした（Escで閉じます）`);
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -1061,18 +1074,23 @@ RANK: [grade]`;
     log(`Step4 完了: ランク情報タブを開きました [${elapsed()}]`);
 
     // Step 5: 使用するランクを設定する（これによりエントリフォームが表示される）
-    const rankSystemName = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
-    log(`Step5: 使用するランクを「${rankSystemName}」に設定します`);
-    await setRankSystemSelect(rankSystemName);
+    const requestedRank = settings.rankSystemName || DEFAULT_SETTINGS.rankSystemName;
+    const rankSystemName = await setRankSystemSelect(requestedRank);
+    if (!rankSystemName) throw new Error('使用するランクが見つかりません: ' + requestedRank);
     // 既存エントリの表示が遅れると二重追加になるため、最短待ち時間は短くしすぎない
     await waitStable({ minMs: 800, stableMs: 300 });
-    log(`Step5 完了 [${elapsed()}]`);
+    const verifySystem = () => {
+      const select = findFieldByLabel('使用するランク', 'SELECT');
+      if (select && (!select.value || rankKey(select.selectedOptions[0]?.text || '') !== rankKey(rankSystemName)))
+        throw new Error('ランク設定が反映されません: ' + rankSystemName);
+    };
+    verifySystem();
+    log('Step5 完了: ' + rankSystemName);
 
     // Step 6: 使用するランク設定後に既存エントリを確認し、なければ追加
     log('Step6: 既存のRankエントリを確認します');
-    const findRankInput = () => Array.from(document.querySelectorAll('input[type="text"]')).find(
-      (el) => el.offsetParent !== null && el.value.trim() === rankSystemName
-    );
+    const findRankInput = () => findAllRankEntries().find(e => rankKey(e.itemNameInput.value) === rankKey(rankSystemName))?.itemNameInput;
+    let newIndex = -1;
 
     if (findRankInput()) {
       log(`Step6: 既存の「${rankSystemName}」エントリが見つかりました（追加スキップ）`);
@@ -1085,10 +1103,11 @@ RANK: [grade]`;
         addRankBtn.click(); // 2回クリックすると項目が二重に追加される
         log('Step6 完了: ランク情報を追加をクリックしました');
         // 新しいエントリが現れる前に既存の別エントリを掴まないようにする
-        await waitFor(() => findAllRankEntries().length > countBefore, 5000, 200);
+        newIndex = countBefore;
+        if (!await waitFor(() => findAllRankEntries().length > countBefore, 5000, 200)) throw new Error('ランク行の追加が反映されません');
         await waitStable({ minMs: 200, stableMs: 300 });
       } else {
-        log('Step6: ランク情報を追加ボタンが見つかりませんでした');
+        throw new Error('ランク情報を追加ボタンが見つかりません');
       }
     }
 
@@ -1101,10 +1120,9 @@ RANK: [grade]`;
         const entry = getEntryFieldsFromItemNameInput(targetInput);
         if (entry.suppInput) return entry;
       }
-      // 新規追加の場合: 最後の空の 項目名 input を使う
-      const allEntries = findAllRankEntries();
-      const last = allEntries[allEntries.length - 1];
-      return (last && last.suppInput) ? last : null;
+      if (targetInput || newIndex < 0) return null;
+      const added = findAllRankEntries()[newIndex];
+      return added?.suppInput && !added.itemNameInput.value.trim() ? added : null;
     }, 5000, 300);
     if (!(await locateFields())) throw new Error('補足情報入力欄が見つかりませんでした');
     log(`Step7 完了: フォームフィールドが見つかりました [${elapsed()}]`);
@@ -1129,7 +1147,6 @@ RANK: [grade]`;
     const fields = await locateFields();
     if (!fields) throw new Error('補足情報入力欄が見つかりませんでした');
 
-    let warning = null;
 
     // Step 8: 既存値がある場合は上書き確認
     const existingValue = fields.suppInput.value || '';
@@ -1137,7 +1154,7 @@ RANK: [grade]`;
       const overwrite = window.confirm(
         `補足情報に既存の内容があります。上書きしますか？\n\n現在の内容:\n${existingValue.trim().slice(0, 300)}`
       );
-      if (!overwrite) { log('上書きをキャンセルしました'); return; }
+      if (!overwrite) { log('上書きをキャンセルしました'); throw new Error('上書き中止'); }
     }
 
     // Step 9: 補足情報を入力
@@ -1150,26 +1167,29 @@ RANK: [grade]`;
       log(`Step9b: 項目名を「${rankSystemName}」に設定しました`);
     }
 
-    // Step 10: ランクドロップダウンを設定（"C（Poor）"→"C" で照合）
-    if (detectedRank && fields.rankSelect) {
-      const opt = Array.from(fields.rankSelect.options).find((o) => {
-        const key = o.text.replace(/[（(].*/, '').trim().toUpperCase();
-        return key === detectedRank || o.value.toUpperCase() === detectedRank;
-      });
-      if (opt) {
-        setSelectValue(fields.rankSelect, opt.value);
-        log(`Step10 完了: ランクを「${detectedRank}」に設定しました`);
-      } else {
-        warning = `ランク「${detectedRank}」を設定できませんでした（補足情報は入力済み）`;
-        log(`Step10: ランク「${detectedRank}」が見つかりません（選択肢: ${Array.from(fields.rankSelect.options).map((o) => o.text).join(', ')}）`);
-      }
-    } else if (detectedRank) {
-      warning = `ランク「${detectedRank}」の選択欄が見つかりませんでした（補足情報は入力済み）`;
-      log(`Step10: ${warning}`);
+    const ready = await waitFor(() => {
+      const input = findRankInput();
+      if (!input) return null;
+      const select = getEntryFieldsFromItemNameInput(input).rankSelect;
+      if (!select?.options || select.disabled) return null;
+      const opts = Array.from(select.options).filter(o => o.value && !o.disabled && gradeKey(o.text) === gradeKey(detectedRank));
+      return opts.length === 1 ? { select, opt: opts[0] } : null;
+    }, 8000, 300);
+    if (!ready) {
+      const input = findRankInput();
+      const select = input && getEntryFieldsFromItemNameInput(input).rankSelect;
+      const choices = Array.from(select?.options || []).map(o => o.text).join(', ');
+      throw new Error('ランク「' + detectedRank + '」を選べません。保存中止。候補: ' + (choices || 'なし'));
     }
+    setSelectValue(ready.select, ready.opt.value);
+    await waitStable({ minMs: 800, stableMs: 300 });
+    verifySystem();
+    const checked = await locateFields();
+    if (!checked?.rankSelect?.value || gradeKey(checked.rankSelect.selectedOptions[0]?.text || '') !== gradeKey(detectedRank) || !checked.suppInput.value.trim())
+      throw new Error('ランクまたは補足情報が未反映のため保存中止');
+    log('Step10 完了: ' + rankSystemName + ' / ' + detectedRank);
+    return null;
 
-    log(`コンディションを入力しました ✓ [${elapsed()}]`);
-    return warning;
   }
 
   /* ======================================================================
@@ -1681,7 +1701,7 @@ RANK: [grade]`;
     await reselectAllRowsOnPage();
     await sleep(500);
     await menuConfirm('ストアカテゴリー一括変更', settings.categoryWaitMs, async () => {
-      await setStoreCategory(categoryName);
+      return await setStoreCategory(categoryName);
     });
     await sleep(2500);
 
@@ -1977,7 +1997,7 @@ if (newApiKey) {
     document.body.appendChild(toggleBtn);
     toggleEl = toggleBtn;
     renderFailures();
-    console.log('[BaySpark Helper] 起動しました (v1.79)');
+    console.log('[BaySpark Helper] 起動しました (v1.80)');
     // 編集ページで自動実行キューが残っていれば処理を続行する
     checkAutorunQueue();
   }
