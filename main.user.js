@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.80
+// @version      1.81
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -626,13 +626,12 @@ TASK: From the provided reference data, extract two things:
      If no size information is present, omit the Size line entirely.
 
 2. RANK GRADE:
-   Valid grades (in order): S, A, AB, B, BC, C, D
+   Valid grades (in order): S, A, AB, B, C, D
    Grade criteria:
    - S: Like new / unused / no signs of use
    - A: Minor signs of use, no notable flaws
    - AB: Light wear, very minor scratches or scuffs
    - B: Some visible scratches, scuffs, or stains but overall good
-   - BC: Noticeable wear, scratches, stains — still usable
    - C: Significant wear, scratches, stains, or damage
    - D: Heavy damage, major defects, poor condition
 
@@ -650,8 +649,7 @@ TASK: From the provided reference data, extract two things:
        A  = Minimal signs of use. No notable flaws or damage.
        AB = Some signs of use. Small scratches, slight stains, or minor wear present.
        B  = Clear signs of use. Noticeable scratches, stains, or wear. Still fully functional.
-       BC = Heavy signs of use. Visible damage, significant scratches, stains, or deterioration.
-       C  = Poor condition. Major scratches, stains, cracks, peeling, or noticeable defects.
+       C  = Fair condition. Significant wear. Major scratches, stains, cracks, peeling, or noticeable defects.
        D  = Serious damage or defects. Requires repair. Sold as-is.
 
      Step 1 — identify the worst negative indicator and map to initial grade:
@@ -660,14 +658,14 @@ TASK: From the provided reference data, extract two things:
        "ほぼ未使用", "極めて少ない使用感", "almost unused", "near mint"   → A
        "小傷", "薄いスレ", "軽微な使用感", "minor scratches", "light wear" → AB
        "傷あり", "汚れあり", "使用感あり", "スレあり", "scratches", "stains", "wear" → B
-       "目立つ傷", "目立つ汚れ", "重度の使用感", "heavy wear", "visible damage" → BC
+       "目立つ傷", "目立つ汚れ", "重度の使用感", "heavy wear", "visible damage" → C
        "大きな傷", "割れ", "剥がれ", "major damage", "cracks", "peeling"  → C
        "ジャンク", "修理必要", "junk", "defective", "for parts"            → D
 
      Step 2 — apply downgrade rule:
        - If any negative indicator was found in Step 1 → use the grade AS-IS (no downgrade)
        - If NO negative indicator found (only positive/vague description) → downgrade one step:
-         S→A, A→AB, AB→B, B→BC, BC→C, C→D, D→D
+         S→A, A→AB, AB→B, B→C, C→D, D→D
      Multiple negatives rule: if 3 or more distinct negative indicators are mentioned,
      downgrade the mapped grade one additional step.
      Example: "小傷・スレあり" → AB, no downgrade → RANK: AB
@@ -684,7 +682,7 @@ RANK: [grade]`;
   // AIの回答を本文とランクに分ける（装飾や見出しが付いていても読み取る）
   function parseAiResponse(text) {
     const plain = text.replace(/\*\*|__|`/g, '').replace(/^#+\s*/gm, '');
-    const rankLine = /^[ \t>\-•]*(?:\d+\.[ \t]*)?RANK(?:[ \t]+GRADE)?[ \t]*[:：][ \t]*\[?[ \t]*(AB|BC|S|A|B|C|D)(?![A-Za-z])[^\n]*$/gim;
+    const rankLine = /^[ \t>\-•]*(?:\d+\.[ \t]*)?RANK(?:[ \t]+GRADE)?[ \t]*[:：][ \t]*\[?[ \t]*(AB|S|A|B|C|D)(?![A-Za-z])[^\n]*$/gim;
     const matches = [...plain.matchAll(rankLine)];
     const rank = matches.length ? matches[matches.length - 1][1].toUpperCase() : null;
     const conditionText = plain
@@ -966,6 +964,7 @@ RANK: [grade]`;
   }
 
   // 「使用するランク」をFilamentカスタムセレクトとnative selectの両方に対応して設定する
+  const chooseRankRow = (names,system)=>{const norm=s=>s.normalize('NFKC').trim().toLowerCase().replace(/\s*([()])\s*/g,'$1');const rows=names.map(norm);for(const label of ['rank',norm(system)]){if(rows.includes(label))return rows.indexOf(label)===rows.lastIndexOf(label)?rows.indexOf(label):-1}return rows.length===1&&['','detail'].includes(rows[0])?0:-1};
   const rankKey = s=>s.normalize('NFKC').trim().replace(/\s*([()])\s*/g,'$1');
   const gradeKey = s=>s.normalize('NFKC').split('(')[0].trim().toUpperCase();
   async function setRankSystemSelect(targetName) {
@@ -1087,45 +1086,31 @@ RANK: [grade]`;
     verifySystem();
     log('Step5 完了: ' + rankSystemName);
 
-    // Step 6: 使用するランク設定後に既存エントリを確認し、なければ追加
-    log('Step6: 既存のRankエントリを確認します');
-    const findRankInput = () => findAllRankEntries().find(e => rankKey(e.itemNameInput.value) === rankKey(rankSystemName))?.itemNameInput;
-    let newIndex = -1;
-
-    if (findRankInput()) {
-      log(`Step6: 既存の「${rankSystemName}」エントリが見つかりました（追加スキップ）`);
-    } else {
-      const addRankBtn = Array.from(document.querySelectorAll('button')).find(
-        (btn) => btn.offsetParent !== null && btn.textContent.trim().includes('ランク情報を追加')
-      );
-      if (addRankBtn) {
-        const countBefore = findAllRankEntries().length;
-        addRankBtn.click(); // 2回クリックすると項目が二重に追加される
-        log('Step6 完了: ランク情報を追加をクリックしました');
-        // 新しいエントリが現れる前に既存の別エントリを掴まないようにする
-        newIndex = countBefore;
-        if (!await waitFor(() => findAllRankEntries().length > countBefore, 5000, 200)) throw new Error('ランク行の追加が反映されません');
-        await waitStable({ minMs: 200, stableMs: 300 });
-      } else {
-        throw new Error('ランク情報を追加ボタンが見つかりません');
-      }
+    // ランク体系名とテンプレートの項目名は別。自動生成された行を待つ。
+    const rows = await waitFor(() => {
+      const entries = findAllRankEntries();
+      return entries.length ? entries : null;
+    }, 5000, 250);
+    if (!rows) {
+      const add = Array.from(document.querySelectorAll('button')).find(btn =>
+        btn.offsetParent !== null && btn.textContent.trim() === 'ランク情報を追加');
+      if (!add) throw new Error('ランク行を追加できません');
+      add.click();
+      await waitStable({ minMs: 800, stableMs: 300 });
     }
-
-    // Step 7: フォームフィールドを取得（補足情報が出るまで待つ）
-    log('Step7: フォームフィールドを待ちます');
+    const currentEntry = () => {
+      const entries = findAllRankEntries();
+      const index = chooseRankRow(entries.map(e => e.itemNameInput.value), rankSystemName);
+      return entries[index];
+    };
+    const findRankInput = () => currentEntry()?.itemNameInput;
     const locateFields = () => waitFor(() => {
-      // 項目名=rankSystemName の input を起点に関連フィールドを探す
-      const targetInput = findRankInput();
-      if (targetInput) {
-        const entry = getEntryFieldsFromItemNameInput(targetInput);
-        if (entry.suppInput) return entry;
-      }
-      if (targetInput || newIndex < 0) return null;
-      const added = findAllRankEntries()[newIndex];
-      return added?.suppInput && !added.itemNameInput.value.trim() ? added : null;
-    }, 5000, 300);
-    if (!(await locateFields())) throw new Error('補足情報入力欄が見つかりませんでした');
-    log(`Step7 完了: フォームフィールドが見つかりました [${elapsed()}]`);
+      const entry = currentEntry();
+      return entry?.suppInput && entry.rankSelect ? entry : null;
+    }, 5000, 250);
+    const initial = await locateFields();
+    if (!initial) throw new Error('ランク行を特定できません。項目名: ' + findAllRankEntries().map(e => e.itemNameInput.value).join(' / '));
+    log('Step6: 対象項目 ' + (initial.itemNameInput.value || 'Rank') + ' / 行数 ' + findAllRankEntries().length);
 
     // AIの解析結果を待つ
     const api = await apiPromise;
@@ -1149,6 +1134,10 @@ RANK: [grade]`;
 
 
     // Step 8: 既存値がある場合は上書き確認
+    if (fields.itemNameInput.value.trim().toLowerCase() === 'detail' &&
+        (fields.rankSelect.value || fields.suppInput.value.trim())) {
+      throw new Error('入力済みのDetail行を保護するため停止しました');
+    }
     const existingValue = fields.suppInput.value || '';
     if (existingValue.trim()) {
       const overwrite = window.confirm(
@@ -1163,8 +1152,8 @@ RANK: [grade]`;
 
     // Step 9b: 項目名が空なら設定する（新規追加時にBaySparkが自動入力しない場合）
     if (fields.itemNameInput && !fields.itemNameInput.value.trim()) {
-      setInputValue(fields.itemNameInput, rankSystemName);
-      log(`Step9b: 項目名を「${rankSystemName}」に設定しました`);
+      setInputValue(fields.itemNameInput, 'Rank');
+      log(`Step9b: 項目名を「Rank」に設定しました`);
     }
 
     const ready = await waitFor(() => {
@@ -1328,7 +1317,14 @@ RANK: [grade]`;
       const result = await waitFor(() => {
         if (redirected) return { ok: true };
         const error = errorMessages().find((el) => !oldErrors.has(el));
-        if (error) return { ok: false, reason: `保存エラー: ${error.textContent.trim().slice(0, 100)}` };
+        if (error) {
+          const issues = errorMessages().filter(el => !oldErrors.has(el)).map(el => {
+            const group = el.closest('.fi-fo-field-wrp, .fi-fo-field, [data-field]') || el.parentElement;
+            const label = group?.querySelector('label')?.textContent.trim() || '項目名不明';
+            return label + ' ' + el.textContent.trim().slice(0, 100);
+          });
+          return { ok: false, reason: '保存エラー: ' + issues.join(' / ') };
+        }
         const notice = notifications().find((el) => !oldNotifications.has(el));
         if (notice) {
           const text = notice.textContent.trim().replace(/\s+/g, ' ');
@@ -1997,7 +1993,7 @@ if (newApiKey) {
     document.body.appendChild(toggleBtn);
     toggleEl = toggleBtn;
     renderFailures();
-    console.log('[BaySpark Helper] 起動しました (v1.80)');
+    console.log('[BaySpark Helper] 起動しました (v1.81)');
     // 編集ページで自動実行キューが残っていれば処理を続行する
     checkAutorunQueue();
   }
