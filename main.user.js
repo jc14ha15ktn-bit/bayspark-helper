@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BaySpark Helper
 // @namespace    bayspark-helper
-// @version      1.81
+// @version      1.82
 // @description  BaySpark商品管理画面の一括処理を補助するツール
 // @match        https://bridgemencalendar.com/*
 // @run-at       document-idle
@@ -26,6 +26,7 @@
 
   const DEFAULT_SETTINGS = {
     categoryName: 'Bags',
+    storeCategoryEnabled: false,
     categoryWaitMs: 8000,
     specificsWaitMs: 8000,
     claudeApiKey: '',
@@ -267,7 +268,7 @@
       target = await waitFor(() => {
         const candidate = findMenuCandidate(text);
         return candidate;
-      }, 6000, 150);
+      }, 20000, 150);
     }
 
     if (!target) {
@@ -287,10 +288,14 @@
 
   // メニューを開いて確認ボタンが現れるまで待機し、確認をクリックする
   // onOpened を渡すと、モーダル表示後・待機前に追加操作（例: カテゴリ選択）を実行できる
-  async function menuConfirm(menuText, waitMs, onOpened) {
+  async function menuConfirm(menuText, waitMs, onOpened, guard) {
+    const failures = failedCommits;
+    const alerts = () => Array.from(document.querySelectorAll('.fi-no-notification,[role="alert"]')).filter(el => el.getClientRects().length && !el.closest('.bsh-surface') && /エラー|失敗|validation\.|failed|error/i.test(el.textContent));
+    const previous = new Set(alerts());
+    guard();
     log(`実行: ${menuText}`);
     const opened = await openMenuItem(menuText);
-    if (!opened) return false;
+    if (!opened) throw new Error(menuText + ' のメニューがありません');
 
     if (typeof onOpened === 'function') {
       await sleep(500);
@@ -314,39 +319,30 @@
         const found = Array.from(activeCancel.parentElement.querySelectorAll('button')).find(
           (b) => CONFIRM_TEXTS.includes(b.textContent.trim())
         );
-        if (found) return found;
+        if (found && found.getClientRects().length) return found;
       }
 
-      const confirmButtons = Array.from(document.querySelectorAll('button')).filter(
-        (b) => b.offsetParent !== null && CONFIRM_TEXTS.includes(b.textContent.trim())
-      );
-      return confirmButtons[confirmButtons.length - 1] || null;
+      return Array.from(document.querySelectorAll('[role="dialog"] button,.fi-modal-window button')).find(b =>
+        b.getClientRects().length && CONFIRM_TEXTS.includes(b.textContent.trim()));
     }
 
-    // クリック後、モーダルが実際に閉じた（確定ボタンが消えた）ことを確認する。
-    // 消えていなければ古いボタンを誤クリックしていた可能性があるため再試行する
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const confirmButton = findConfirmButton();
-
-      if (!confirmButton) {
-        if (onOpened) throw new Error(menuText + ' の確認ボタンが見つかりません');
-        log(`${menuText} に確認ボタンが見つかりませんでした（待機のみ実施）`);
-        break;
-      }
-
-      fireFullClick(confirmButton);
-      log(`${menuText} の確認ボタンをクリックしました（${attempt + 1}回目）`);
-
-      const closed = await waitFor(() => (findConfirmButton() ? null : true), 4000, 200);
-      if (closed) {
-        break;
-      }
-      if (onOpened) throw new Error(menuText + ' の反映を確認できません。画面を確認してください');
-      log(`${menuText} のモーダルが閉じませんでした。再試行します`);
-    }
-
-    await sleep(1200);
-    return true;
+    const button = await waitFor(() => {
+      const b = findConfirmButton();
+      return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !pendingCommits && b;
+    }, 30000, 250);
+    if (!button || failures !== failedCommits) throw new Error(menuText + ' の確認画面を取得できません');
+    guard();
+    const modal = button.closest('.fi-modal-window,[role="dialog"]') || button.parentElement;
+    button.click();
+    log(menuText + ' を送信。画面の反映待ち（最大120秒）');
+    let idle = Date.now();
+    const done = await waitFor(() => {
+      if (failures !== failedCommits || alerts().some(el => !previous.has(el))) throw new Error(menuText + ' でエラー。画面を確認してください');
+      if (pendingCommits || modal.getClientRects().length || findConfirmButton()) idle = Date.now();
+      return Date.now() - idle >= 3500;
+    }, 120000, 250);
+    if (!done) throw new Error(menuText + ' の反映待ちが時間切れ。再送せず停止しました');
+    log(menuText + ' の確認画面が閉じました');
   }
 
   /* ======================================================================
@@ -399,8 +395,8 @@
   }
 
   // SKU欄を見つけてスクロールしてから、連番でSKUコードを入力する（例: AI260627-1, AI260627-2 ...）
-  async function fillSkuSequence(skuCode, startNumber) {
-    const inputs = findSkuInputs();
+  async function fillSkuSequence(skuCode, startNumber, ids) {
+    const inputs = ids ? batchSkuInputs(ids) : findSkuInputs();
     if (inputs.length === 0) {
       log('入力対象のSKU欄が見つかりませんでした');
       return;
@@ -409,9 +405,10 @@
     log(`SKU欄 ${inputs.length} 件に連番入力します（開始番号: ${startNumber}）`);
 
     for (let i = 0; i < inputs.length; i++) {
-      const input = inputs[i];
+      const input = ids ? batchSkuInputs(ids)[i] : inputs[i];
       input.scrollIntoView({ behavior: 'smooth', block: 'center' });
       await sleep(100);
+      if (ids && (!input.isConnected || input.disabled || input.readOnly || batchSkuInputs(ids)[i] !== input)) throw new Error('SKU欄の変更を検出。停止しました');
 
       const seq = startNumber + i;
       const value = `${skuCode}-${seq}`;
@@ -430,36 +427,7 @@
    * 各処理本体
    * ==================================================================== */
 
-  async function runPriceSuggestion() {
-    await menuConfirm('販売価格提案', 8000);
-  }
 
-  // 1つの一括操作が完了すると行の選択がリセットされるため、次の操作の前にページ上の
-  // 行を再選択する（チェックボックスの見た目は残るが実際の選択は空になっていることがある）。
-  // 外す→入れ直すクリックの間にLivewireの状態更新が追いつく時間を空ける
-  async function reselectAllRowsOnPage() {
-    const checkbox = document.querySelector('.fi-ta-page-checkbox');
-    if (!checkbox) {
-      log('全選択チェックボックスが見つかりませんでした');
-      return;
-    }
-    if (!checkbox.checked) {
-      fireFullClick(checkbox);
-    } else {
-      // 一度外して入れ直すことで、見た目はチェック済みでも実体が空の状態を復元する
-      fireFullClick(checkbox);
-      await sleep(400);
-      fireFullClick(checkbox);
-    }
-    await sleep(400);
-    log('行の選択を再設定しました');
-  }
-
-  async function runShippingAssignment() {
-    await reselectAllRowsOnPage();
-    await sleep(500);
-    await menuConfirm('販売価格に応じてShippingを割り当て', 8000);
-  }
 
   // Store Categoryの隠しselect(id末尾がstore_category_name)から、Choices.jsの
   // クリック対象（.choices__inner = selectの直接の親）と、検索欄/候補を探す範囲（その親）を取得する
@@ -576,24 +544,7 @@
     });
   }
 
-  async function runCategoryChange() {
-    const categoryName = await promptCategoryName();
-    if (!categoryName) {
-      log('カテゴリ選択がキャンセルされました');
-      return;
-    }
-    await reselectAllRowsOnPage();
-    await sleep(500);
-    await menuConfirm('ストアカテゴリー一括変更', settings.categoryWaitMs, async () => {
-      return await setStoreCategory(categoryName);
-    });
-  }
 
-  async function runItemSpecifics() {
-    await reselectAllRowsOnPage();
-    await sleep(500);
-    await menuConfirm('Item Specificsを作成', settings.specificsWaitMs);
-  }
 
   /* ======================================================================
    * AI コンディション入力
@@ -1518,6 +1469,7 @@ RANK: [grade]`;
 
   // Livewireの通信中の件数を数える（SKUの保存完了を待つため）
   let pendingCommits = 0;
+  let failedCommits = 0;
   let commitHooked = false;
 
   function hookLivewireCommits() {
@@ -1527,7 +1479,7 @@ RANK: [grade]`;
     page.Livewire.hook('commit', ({ succeed, fail }) => {
       pendingCommits++;
       succeed(() => { pendingCommits--; });
-      fail(() => { pendingCommits--; });
+      fail(() => { pendingCommits--; failedCommits++; });
     });
     commitHooked = true;
     return true;
@@ -1663,51 +1615,70 @@ RANK: [grade]`;
    * 一括処理（全工程をまとめて実行）
    * ==================================================================== */
 
-  async function runBatchProcess() {
-    const info = promptSkuInfo();
-    if (!info) {
-      log('SKU入力がキャンセルされたため、一括処理を中止しました');
-      return;
-    }
+  const sameIds = (a,b)=>a.length===b.length && new Set(b).size===b.length && b.every(id=>a.includes(id));
+  const batchStages = enabled=>['販売価格提案','販売価格に応じてShippingを割り当て',...(enabled?['ストアカテゴリー一括変更']:[]),'Item Specificsを作成'];
+  function batchRows() {
+    return Array.from(document.querySelectorAll('table tbody tr')).filter(row => row.getClientRects().length).map(row => {
+      const box = row.querySelector('.fi-ta-record-checkbox') || row.querySelector('td input[type="checkbox"]');
+      const link = row.querySelector('a[href*="/products/"][href*="/edit"]')?.href || row.dataset.href || '';
+      const id = link.match(/\/products\/(\d+)\/edit/)?.[1] || (/^\d+$/.test(box?.value) ? box.value : '');
+      return { row, box, id };
+    }).filter(r => r.box);
+  }
 
-    const skuPages = planSkuPages(info);
-    if (!skuPages) {
-      log('一括処理を中止しました');
-      return;
-    }
-
-    const categoryName = await promptCategoryName();
-    if (!categoryName) {
-      log('カテゴリ選択がキャンセルされたため、一括処理を中止しました');
-      return;
-    }
-
-    log(`一括処理を開始します（v${GM_info.script.version}、SKU入力 ${skuPages}ページ分）`);
-
-    // SKU入力ポップアップを閉じた直後はページ側の状態が不安定なため、少し待機する
-    await sleep(800);
-
-    // 各処理の直後は行選択状態の同期がまだ追いついていないことがあるため、間に待機を入れる
-    await runPriceSuggestion();
-    await sleep(2500);
-
-    await runShippingAssignment();
-    await sleep(2500);
-
-    await reselectAllRowsOnPage();
-    await sleep(500);
-    await menuConfirm('ストアカテゴリー一括変更', settings.categoryWaitMs, async () => {
-      return await setStoreCategory(categoryName);
+  function batchSkuInputs(ids) {
+    const rows = batchRows();
+    const inputs = findSkuInputs();
+    return ids.map(id => {
+      const matches = rows.filter(r => r.id === id);
+      const input = inputs.find(el => el.closest('tr') === matches[0]?.row);
+      if (!input || matches.length !== 1) throw new Error('対象商品のSKU欄を確認できません: ' + id);
+      return input;
     });
-    await sleep(2500);
+  }
 
-    await runItemSpecifics();
-    await sleep(2500);
-
-    log('SKU連番入力を実行します');
-    await fillSkuAcrossPages(info, skuPages);
-
-    log('一括処理が完了しました');
+  async function runBatchProcess() {
+    const checked = () => batchRows().filter(r => r.box.checked).map(r => r.id);
+    const ids = checked();
+    const track = readSelectedIds().length > 0;
+    const valid = () => {
+      const active = readSelectedIds();
+      return sameIds(ids, checked()) && ((!track && !active.length) || sameIds(ids, active));
+    };
+    const guard = () => {
+      if (!valid()) throw new Error('選択が一致しません。現在のページの商品だけを選択してください');
+    };
+    if (!ids.length || ids.includes('')) throw new Error('商品一覧で対象商品を選択してください');
+    guard();
+    batchSkuInputs(ids);
+    const info = promptSkuInfo();
+    if (!info) return;
+    const enabled = settings.storeCategoryEnabled === true;
+    const category = enabled ? await promptCategoryName() : null;
+    if (enabled && !category) return;
+    if (!window.confirm('現在のページで選択した' + ids.length + '件を一括処理し、SKUを ' + info.skuCode + '-' + info.startNumber + ' からの連番で上書きしますか？')) return;
+    if (!hookLivewireCommits()) log('通信状態を取得できないため画面表示で判定します');
+    log('一括処理 ' + ids.length + '件。ストアカテゴリー変更 ' + (enabled ? 'ON' : 'OFF'));
+    for (const stage of batchStages(enabled)) {
+      if (!valid()) {
+        if (checked().concat(readSelectedIds()).some(id => !ids.includes(id))) guard();
+        for (const id of ids) {
+          const target = batchRows().find(r => r.id === id);
+          if (!target || target.box.disabled) throw new Error(stage + ' 前に対象行を確認できません: ' + id);
+          if (!target.box.checked) target.box.click();
+        }
+        await sleep(600);
+      }
+      if (!await waitFor(valid, 10000, 300)) throw new Error(stage + ' 前に選択を復元できません');
+      const store = stage === 'ストアカテゴリー一括変更';
+      const delay = store ? settings.categoryWaitMs : stage === 'Item Specificsを作成' ? settings.specificsWaitMs : 8000;
+      await menuConfirm(stage, delay, store ? () => setStoreCategory(category) : null, guard);
+    }
+    const failures = failedCommits;
+    await fillSkuSequence(info.skuCode, info.startNumber, ids);
+    const saved = await waitForSaveIdle();
+    if (!saved || pendingCommits || failedCommits !== failures) throw new Error('SKU保存状況を確認してください');
+    log('一括操作の送信が終了しました。商品一覧で反映を確認してください');
   }
 
   /* ======================================================================
@@ -1779,12 +1750,14 @@ RANK: [grade]`;
       'padding:20px',
       'border-radius:8px',
       'width:320px',
+      'max-height:85vh', 'overflow-y:auto',
       'font-family:sans-serif',
       'font-size:13px',
     ].join(';');
 
     box.innerHTML = `
       <h3 style="margin:0 0 12px;font-size:15px;">⚙ 設定</h3>
+      <label style="display:block;margin-bottom:10px;"><input type="checkbox" id="bsh-store-enabled"> 一括処理でストアカテゴリーを変更する</label>
       <label style="display:block;margin-bottom:8px;">
         ストアカテゴリ名
         <input id="bsh-set-category" type="text" style="width:100%;box-sizing:border-box;margin-top:4px;padding:4px;">
@@ -1821,6 +1794,7 @@ RANK: [grade]`;
     overlay.appendChild(box);
     document.body.appendChild(overlay);
 
+    box.querySelector('#bsh-store-enabled').checked = settings.storeCategoryEnabled === true;
     box.querySelector('#bsh-set-category').value = settings.categoryName;
     box.querySelector('#bsh-set-category-wait').value = settings.categoryWaitMs;
     box.querySelector('#bsh-set-specifics-wait').value = settings.specificsWaitMs;
@@ -1834,6 +1808,7 @@ box.querySelector('#bsh-set-api-key').placeholder =
 
     box.querySelector('#bsh-set-save').addEventListener('click', () => {
       settings.categoryName = box.querySelector('#bsh-set-category').value || DEFAULT_SETTINGS.categoryName;
+      settings.storeCategoryEnabled = box.querySelector('#bsh-store-enabled').checked;
       settings.categoryWaitMs = parseInt(box.querySelector('#bsh-set-category-wait').value, 10) || DEFAULT_SETTINGS.categoryWaitMs;
       settings.specificsWaitMs = parseInt(box.querySelector('#bsh-set-specifics-wait').value, 10) || DEFAULT_SETTINGS.specificsWaitMs;
       settings.skuPrefix = box.querySelector('#bsh-set-sku-prefix').value.trim() || DEFAULT_SETTINGS.skuPrefix;
@@ -1993,7 +1968,7 @@ if (newApiKey) {
     document.body.appendChild(toggleBtn);
     toggleEl = toggleBtn;
     renderFailures();
-    console.log('[BaySpark Helper] 起動しました (v1.81)');
+    console.log('[BaySpark Helper] 起動しました (v1.82)');
     // 編集ページで自動実行キューが残っていれば処理を続行する
     checkAutorunQueue();
   }
